@@ -14,6 +14,7 @@ import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
+import java.nio.ByteOrder
 import java.nio.ByteBuffer
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -24,9 +25,9 @@ object PostProcessor {
     private const val SR = AudioCaptureService.SAMPLE_RATE
 
     fun run(
-        ctx: Context, video: File, playback: File, mic: File?,
+        ctx: Context, video: File, playback: File, mic: File?, wavMic: File?,
         userOffsetMs: Int, videoStartNs: Long, audioStartNs: Long
-    ) {
+    ): String {
         val r = MediaMetadataRetriever()
         r.setDataSource(video.path)
         val durMs = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
@@ -38,6 +39,7 @@ object PostProcessor {
         val m4a = File(ctx.cacheDir, "audio.m4a").also { it.delete() }
         val finalFile = File(ctx.cacheDir, "final.mp4").also { it.delete() }
 
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val src = PcmSource(playback, mic, delayUs)
         try {
             encodeAudio(src, m4a, durMs * SR / 1000L)
@@ -45,8 +47,17 @@ object PostProcessor {
             src.close()
         }
         mux(video, m4a, finalFile, rotation)
-        save(ctx, finalFile)
+        save(ctx, finalFile, stamp)
         m4a.delete(); finalFile.delete()
+
+        if (wavMic == null) return ""
+        return try {
+            // Aligned to video frame 0 using the capture start delta only (no playback-delay tweak).
+            saveWav(ctx, wavMic, stamp, (audioStartNs - videoStartNs) / 1000L, durMs)
+            " + raw WAV in Music/LayerKeys"
+        } catch (e: Exception) {
+            " (WAV failed: ${e.message})"
+        }
     }
 
     private class PcmSource(playback: File, mic: File?, delayUs: Long) {
@@ -236,8 +247,8 @@ object PostProcessor {
         }
     }
 
-    private fun save(ctx: Context, file: File) {
-        val name = "LayerKeys_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".mp4"
+    private fun save(ctx: Context, file: File, stamp: String) {
+        val name = "LayerKeys_$stamp.mp4"
         val cv = ContentValues().apply {
             put(MediaStore.Video.Media.DISPLAY_NAME, name)
             put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
@@ -252,5 +263,70 @@ object PostProcessor {
         cv.clear()
         cv.put(MediaStore.Video.Media.IS_PENDING, 0)
         resolver.update(uri, cv, null, null)
+    }
+
+    /** Writes the raw mic PCM (mono, 16-bit) as a plain uncompressed WAV, trimmed/padded to match video start. */
+    private fun saveWav(ctx: Context, pcm: File, stamp: String, delayUs: Long, durMs: Long) {
+        val totalFrames = pcm.length() / 2
+        val padWanted = if (delayUs > 0) delayUs * SR / 1_000_000L else 0L
+        val skipFrames = if (delayUs < 0) (-delayUs) * SR / 1_000_000L else 0L
+        val avail = (totalFrames - skipFrames).coerceAtLeast(0L)
+        var frames = padWanted + avail
+        val maxFrames = durMs * SR / 1000L
+        if (maxFrames > 0 && frames > maxFrames) frames = maxFrames
+        val padOut = minOf(padWanted, frames)
+        val micOut = frames - padOut
+        require(frames > 0) { "empty recording" }
+        val dataLen = frames * 2
+
+        val name = "LayerKeys_${stamp}_mic.wav"
+        val cv = ContentValues().apply {
+            put(MediaStore.Audio.Media.DISPLAY_NAME, name)
+            put(MediaStore.Audio.Media.MIME_TYPE, "audio/x-wav")
+            put(MediaStore.Audio.Media.RELATIVE_PATH, Environment.DIRECTORY_MUSIC + "/LayerKeys")
+            put(MediaStore.Audio.Media.IS_PENDING, 1)
+        }
+        val resolver = ctx.contentResolver
+        val uri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, cv)!!
+        try {
+            resolver.openOutputStream(uri)!!.use { o ->
+                val h = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
+                h.put("RIFF".toByteArray()); h.putInt((36 + dataLen).toInt())
+                h.put("WAVE".toByteArray()); h.put("fmt ".toByteArray())
+                h.putInt(16); h.putShort(1); h.putShort(1)          // PCM, mono
+                h.putInt(SR); h.putInt(SR * 2)                       // rate, byte rate
+                h.putShort(2); h.putShort(16)                        // block align, bits
+                h.put("data".toByteArray()); h.putInt(dataLen.toInt())
+                o.write(h.array())
+
+                val zeros = ByteArray(16384)
+                var padBytes = padOut * 2
+                while (padBytes > 0) {
+                    val n = minOf(padBytes, zeros.size.toLong()).toInt()
+                    o.write(zeros, 0, n); padBytes -= n
+                }
+                FileInputStream(pcm).use { ins ->
+                    var toSkip = skipFrames * 2
+                    while (toSkip > 0) {
+                        val k = ins.skip(toSkip)
+                        if (k <= 0) break
+                        toSkip -= k
+                    }
+                    val buf = ByteArray(65536)
+                    var left = micOut * 2
+                    while (left > 0) {
+                        val n = ins.read(buf, 0, minOf(left, buf.size.toLong()).toInt())
+                        if (n <= 0) break
+                        o.write(buf, 0, n); left -= n
+                    }
+                }
+            }
+            cv.clear()
+            cv.put(MediaStore.Audio.Media.IS_PENDING, 0)
+            resolver.update(uri, cv, null, null)
+        } catch (e: Exception) {
+            resolver.delete(uri, null, null)
+            throw e
+        }
     }
 }

@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioPlaybackCaptureConfiguration
 import android.media.AudioRecord
 import android.media.MediaRecorder
@@ -25,6 +26,8 @@ import java.io.FileOutputStream
 /**
  * Captures other apps' playback audio (LayerKeys) via MediaProjection,
  * and optionally the microphone, into raw PCM files in the cache dir.
+ * When "raw" is requested the mic uses AudioSource.UNPROCESSED (no AGC / noise
+ * suppression / echo cancel) if the phone supports it.
  */
 class AudioCaptureService : Service() {
 
@@ -34,6 +37,7 @@ class AudioCaptureService : Service() {
         const val SAMPLE_RATE = 44100
 
         @Volatile var audioStartNs = 0L
+        @Volatile var micSourceName = "MIC"
         var onReady: (() -> Unit)? = null
         var onStopped: (() -> Unit)? = null
         var onError: ((String) -> Unit)? = null
@@ -60,10 +64,16 @@ class AudioCaptureService : Service() {
         return START_NOT_STICKY
     }
 
+    private fun unprocessedSupported(): Boolean {
+        val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        return am.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED) == "true"
+    }
+
     @SuppressLint("MissingPermission", "InlinedApi")
     @Suppress("DEPRECATION")
     private fun start(intent: Intent) {
         val withMic = intent.getBooleanExtra("mic", false)
+        val rawMic = intent.getBooleanExtra("raw", false)
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.createNotificationChannel(
             NotificationChannel("cap", "Recording", NotificationManager.IMPORTANCE_LOW)
@@ -112,8 +122,11 @@ class AudioCaptureService : Service() {
                 val micMin = AudioRecord.getMinBufferSize(
                     SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
                 )
+                val useRaw = rawMic && unprocessedSupported()
+                val source = if (useRaw) MediaRecorder.AudioSource.UNPROCESSED else MediaRecorder.AudioSource.MIC
+                micSourceName = if (useRaw) "UNPROCESSED" else "MIC"
                 mr = AudioRecord(
-                    MediaRecorder.AudioSource.MIC, SAMPLE_RATE,
+                    source, SAMPLE_RATE,
                     AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, micMin * 4
                 )
                 if (mr.state != AudioRecord.STATE_INITIALIZED) error("Microphone failed to start")
