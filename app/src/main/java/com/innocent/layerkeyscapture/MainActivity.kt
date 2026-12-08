@@ -270,7 +270,8 @@ class MainActivity : AppCompatActivity() {
     private fun tick() {
         if (state != S.RECORDING) return
         val s = (SystemClock.elapsedRealtime() - recStartMs) / 1000
-        txtStatus.text = "Recording  %d:%02d".format(s / 60, s % 60)
+        txtStatus.text = "Recording  %d:%02d".format(s / 60, s % 60) +
+            (if (wavUsed && AudioCaptureService.micInfo.isNotEmpty()) "\nMic: " + AudioCaptureService.micInfo else "")
         ui.postDelayed({ tick() }, 500)
     }
 

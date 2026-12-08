@@ -38,6 +38,8 @@ class AudioCaptureService : Service() {
 
         @Volatile var audioStartNs = 0L
         @Volatile var micSourceName = "MIC"
+        @Volatile var micRate = 44100
+        @Volatile var micInfo = ""
         var onReady: (() -> Unit)? = null
         var onStopped: (() -> Unit)? = null
         var onError: ((String) -> Unit)? = null
@@ -50,6 +52,7 @@ class AudioCaptureService : Service() {
     private var projection: MediaProjection? = null
     private var playRec: AudioRecord? = null
     private var micRec: AudioRecord? = null
+    private var oboe: OboeRecorder? = null
     private var playThread: Thread? = null
     private var micThread: Thread? = null
     @Volatile private var running = false
@@ -118,13 +121,35 @@ class AudioCaptureService : Service() {
             playRec = pr
 
             var mr: AudioRecord? = null
-            if (withMic) {
+            var ob: OboeRecorder? = null
+            micRate = SAMPLE_RATE
+            micInfo = ""
+            if (withMic && rawMic) {
+                // Preferred: Oboe/AAudio low-latency, unprocessed mic (what FL Studio "Native" uses)
+                try {
+                    val o = OboeRecorder()
+                    val parts = o.nOpen().split(";", limit = 3)
+                    if (parts[0] == "OK") {
+                        micRate = parts[1].toIntOrNull() ?: SAMPLE_RATE
+                        micInfo = parts[2]
+                        micSourceName = "Oboe"
+                        ob = o
+                        oboe = o
+                    } else {
+                        micInfo = "Oboe failed (" + parts.getOrElse(2) { "?" } + "), using AudioRecord"
+                    }
+                } catch (t: Throwable) {
+                    micInfo = "Oboe unavailable, using AudioRecord"
+                }
+            }
+            if (withMic && ob == null) {
                 val micMin = AudioRecord.getMinBufferSize(
                     SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
                 )
                 val useRaw = rawMic && unprocessedSupported()
                 val source = if (useRaw) MediaRecorder.AudioSource.UNPROCESSED else MediaRecorder.AudioSource.MIC
                 micSourceName = if (useRaw) "UNPROCESSED" else "MIC"
+                if (micInfo.isEmpty() && rawMic) micInfo = "AudioRecord $micSourceName"
                 mr = AudioRecord(
                     source, SAMPLE_RATE,
                     AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, micMin * 4
@@ -136,9 +161,11 @@ class AudioCaptureService : Service() {
             running = true
             pr.startRecording()
             mr?.startRecording()
+            ob?.nStart()
             audioStartNs = System.nanoTime()
             playThread = pump(pr, playbackFile(this))
             if (mr != null) micThread = pump(mr, micFile(this))
+            if (ob != null) micThread = pumpOboe(ob, micFile(this))
             main.post { onReady?.invoke() }
         } catch (e: Exception) {
             running = false
@@ -156,6 +183,26 @@ class AudioCaptureService : Service() {
                 while (running) {
                     val n = rec.read(buf, 0, buf.size)
                     if (n > 0) out.write(buf, 0, n) else if (n < 0) break
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }.also { it.start() }
+
+    private fun pumpOboe(o: OboeRecorder, file: File): Thread = Thread {
+        val frames = 2048
+        val sb = ShortArray(frames)
+        val bb = ByteArray(frames * 2)
+        try {
+            BufferedOutputStream(FileOutputStream(file), 1 shl 16).use { out ->
+                while (running) {
+                    val n = o.nRead(sb, frames)
+                    if (n < 0) break
+                    for (i in 0 until n) {
+                        bb[i * 2] = (sb[i].toInt() and 0xFF).toByte()
+                        bb[i * 2 + 1] = ((sb[i].toInt() shr 8) and 0xFF).toByte()
+                    }
+                    if (n > 0) out.write(bb, 0, n * 2)
                 }
             }
         } catch (_: Exception) {
@@ -181,6 +228,8 @@ class AudioCaptureService : Service() {
         try { playRec?.release() } catch (_: Exception) {}
         try { micRec?.stop() } catch (_: Exception) {}
         try { micRec?.release() } catch (_: Exception) {}
+        try { oboe?.nClose() } catch (_: Throwable) {}
+        oboe = null
         try { projection?.stop() } catch (_: Exception) {}
         playRec = null; micRec = null; projection = null
     }
