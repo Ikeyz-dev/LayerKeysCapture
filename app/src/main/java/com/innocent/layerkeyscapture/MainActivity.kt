@@ -44,6 +44,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnFlip: Button
     private lateinit var swMic: SwitchCompat
     private lateinit var swWav: SwitchCompat
+    private lateinit var swMedia: SwitchCompat
     private lateinit var txtStatus: TextView
     private lateinit var txtSync: TextView
     private lateinit var btnMinus: Button
@@ -59,6 +60,7 @@ class MainActivity : AppCompatActivity() {
     private var audioDone = false
     private var micUsed = false
     private var wavUsed = false
+    private var mediaUsed = false
     private var offsetMs = 0
     private val ui = Handler(Looper.getMainLooper())
     private val videoFile by lazy { File(cacheDir, "video.mp4") }
@@ -81,6 +83,7 @@ class MainActivity : AppCompatActivity() {
                 videoDone = false
                 micUsed = swMic.isChecked
                 wavUsed = swWav.isChecked
+                mediaUsed = swMedia.isChecked
                 val i = Intent(this, AudioCaptureService::class.java)
                     .setAction(AudioCaptureService.ACTION_START)
                     .putExtra("code", res.resultCode)
@@ -104,6 +107,7 @@ class MainActivity : AppCompatActivity() {
         btnFlip = findViewById(R.id.btnFlip)
         swMic = findViewById(R.id.swMic)
         swWav = findViewById(R.id.swWav)
+        swMedia = findViewById(R.id.swMedia)
         txtStatus = findViewById(R.id.txtStatus)
         txtSync = findViewById(R.id.txtSync)
         btnMinus = findViewById(R.id.btnMinus)
@@ -115,6 +119,8 @@ class MainActivity : AppCompatActivity() {
         swMic.setOnCheckedChangeListener { _, c -> prefs.edit().putBoolean("mic", c).apply() }
         swWav.isChecked = prefs.getBoolean("wav", false)
         swWav.setOnCheckedChangeListener { _, c -> prefs.edit().putBoolean("wav", c).apply() }
+        swMedia.isChecked = prefs.getBoolean("media", false)
+        swMedia.setOnCheckedChangeListener { _, c -> prefs.edit().putBoolean("media", c).apply() }
         btnMinus.setOnClickListener { offsetMs -= 20; prefs.edit().putInt("offset", offsetMs).apply(); updateUi() }
         btnPlus.setOnClickListener { offsetMs += 20; prefs.edit().putInt("offset", offsetMs).apply(); updateUi() }
 
@@ -257,7 +263,7 @@ class MainActivity : AppCompatActivity() {
         val off = offsetMs
         Thread {
             try {
-                val wavMsg = PostProcessor.run(this, videoFile, playback, mixMic, wavMic, off, vStart, aStart)
+                val wavMsg = PostProcessor.run(this, videoFile, playback, mixMic, wavMic, mediaUsed, off, vStart, aStart)
                 runOnUiThread { toast("Saved to Movies/LayerKeys" + wavMsg) }
             } catch (e: Exception) {
                 runOnUiThread { toast("Failed: ${e.message}") }
@@ -282,6 +288,7 @@ class MainActivity : AppCompatActivity() {
         btnFlip.isEnabled = idle
         swMic.isEnabled = idle
         swWav.isEnabled = idle
+        swMedia.isEnabled = idle
         btnMinus.isEnabled = idle
         btnPlus.isEnabled = idle
         txtSync.text = "Audio delay: %+d ms".format(offsetMs)

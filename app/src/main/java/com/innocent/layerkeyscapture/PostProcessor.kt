@@ -27,7 +27,7 @@ object PostProcessor {
     private const val SR = AudioCaptureService.SAMPLE_RATE
 
     fun run(
-        ctx: Context, video: File, playback: File, mic: File?, wavMic: File?,
+        ctx: Context, video: File, playback: File, mic: File?, wavMic: File?, mediaWav: Boolean,
         userOffsetMs: Int, videoStartNs: Long, audioStartNs: Long
     ): String {
         val r = MediaMetadataRetriever()
@@ -60,14 +60,26 @@ object PostProcessor {
         save(ctx, finalFile, stamp)
         m4a.delete(); finalFile.delete(); resampled?.delete()
 
-        if (wavMic == null) return ""
-        return try {
-            // Aligned to video frame 0 using the capture start delta only (no playback-delay tweak).
-            saveWav(ctx, wavMic, stamp, (audioStartNs - videoStartNs) / 1000L, durMs, micRate)
-            " + raw WAV (" + AudioCaptureService.micInfo + ") in Music/LayerKeys"
-        } catch (e: Exception) {
-            " (WAV failed: ${e.message})"
+        var msg = ""
+        if (wavMic != null) {
+            msg += try {
+                // Aligned to video frame 0 using the capture start delta only (no playback-delay tweak).
+                saveWav(ctx, wavMic, stamp, (audioStartNs - videoStartNs) / 1000L, durMs, micRate, 1, "mic")
+                " + raw mic WAV (" + AudioCaptureService.micInfo + ")"
+            } catch (e: Exception) {
+                " (mic WAV failed: ${e.message})"
+            }
         }
+        if (mediaWav) {
+            msg += try {
+                // Same alignment as the audio inside the video (includes the audio delay setting).
+                saveWav(ctx, playback, stamp, delayUs, durMs, SR, 2, "media")
+                " + media WAV"
+            } catch (e: Exception) {
+                " (media WAV failed: ${e.message})"
+            }
+        }
+        return if (msg.isEmpty()) "" else "$msg in Music/LayerKeys"
     }
 
     private class PcmSource(playback: File, mic: File?, delayUs: Long) {
@@ -275,9 +287,12 @@ object PostProcessor {
         resolver.update(uri, cv, null, null)
     }
 
-    /** Writes the raw mic PCM (mono, 16-bit) as a plain uncompressed WAV, trimmed/padded to match video start. */
-    private fun saveWav(ctx: Context, pcm: File, stamp: String, delayUs: Long, durMs: Long, rate: Int) {
-        val totalFrames = pcm.length() / 2
+    /** Writes raw 16-bit PCM (mono or stereo) as a plain uncompressed WAV, trimmed/padded to match video start. */
+    private fun saveWav(
+        ctx: Context, pcm: File, stamp: String, delayUs: Long, durMs: Long, rate: Int, ch: Int, suffix: String
+    ) {
+        val bpf = 2 * ch  // bytes per frame
+        val totalFrames = pcm.length() / bpf
         val padWanted = if (delayUs > 0) delayUs * rate / 1_000_000L else 0L
         val skipFrames = if (delayUs < 0) (-delayUs) * rate / 1_000_000L else 0L
         val avail = (totalFrames - skipFrames).coerceAtLeast(0L)
@@ -287,9 +302,9 @@ object PostProcessor {
         val padOut = minOf(padWanted, frames)
         val micOut = frames - padOut
         require(frames > 0) { "empty recording" }
-        val dataLen = frames * 2
+        val dataLen = frames * bpf
 
-        val name = "LayerKeys_${stamp}_mic.wav"
+        val name = "LayerKeys_${stamp}_$suffix.wav"
         val cv = ContentValues().apply {
             put(MediaStore.Audio.Media.DISPLAY_NAME, name)
             put(MediaStore.Audio.Media.MIME_TYPE, "audio/x-wav")
@@ -303,27 +318,27 @@ object PostProcessor {
                 val h = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
                 h.put("RIFF".toByteArray()); h.putInt((36 + dataLen).toInt())
                 h.put("WAVE".toByteArray()); h.put("fmt ".toByteArray())
-                h.putInt(16); h.putShort(1); h.putShort(1)          // PCM, mono
-                h.putInt(rate); h.putInt(rate * 2)                       // rate, byte rate
-                h.putShort(2); h.putShort(16)                        // block align, bits
+                h.putInt(16); h.putShort(1); h.putShort(ch.toShort())   // PCM, channels
+                h.putInt(rate); h.putInt(rate * bpf)                    // rate, byte rate
+                h.putShort(bpf.toShort()); h.putShort(16)               // block align, bits
                 h.put("data".toByteArray()); h.putInt(dataLen.toInt())
                 o.write(h.array())
 
                 val zeros = ByteArray(16384)
-                var padBytes = padOut * 2
+                var padBytes = padOut * bpf
                 while (padBytes > 0) {
                     val n = minOf(padBytes, zeros.size.toLong()).toInt()
                     o.write(zeros, 0, n); padBytes -= n
                 }
                 FileInputStream(pcm).use { ins ->
-                    var toSkip = skipFrames * 2
+                    var toSkip = skipFrames * bpf
                     while (toSkip > 0) {
                         val k = ins.skip(toSkip)
                         if (k <= 0) break
                         toSkip -= k
                     }
                     val buf = ByteArray(65536)
-                    var left = micOut * 2
+                    var left = micOut * bpf
                     while (left > 0) {
                         val n = ins.read(buf, 0, minOf(left, buf.size.toLong()).toInt())
                         if (n <= 0) break
