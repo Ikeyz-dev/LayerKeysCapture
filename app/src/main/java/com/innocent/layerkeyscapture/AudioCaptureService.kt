@@ -3,6 +3,7 @@ package com.innocent.layerkeyscapture
 import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -28,12 +29,16 @@ import java.io.FileOutputStream
  * and optionally the microphone, into raw PCM files in the cache dir.
  * When "raw" is requested the mic uses AudioSource.UNPROCESSED (no AGC / noise
  * suppression / echo cancel) if the phone supports it.
+ *
+ * This foreground service also declares the "camera" type so the camera recording that
+ * MainActivity owns keeps running while the app is in the background.
  */
 class AudioCaptureService : Service() {
 
     companion object {
         const val ACTION_START = "com.innocent.layerkeyscapture.START"
         const val ACTION_STOP = "com.innocent.layerkeyscapture.STOP"
+        const val ACTION_REQUEST_STOP = "com.innocent.layerkeyscapture.REQUEST_STOP"
         const val SAMPLE_RATE = 44100
 
         @Volatile var audioStartNs = 0L
@@ -43,6 +48,8 @@ class AudioCaptureService : Service() {
         var onReady: (() -> Unit)? = null
         var onStopped: (() -> Unit)? = null
         var onError: ((String) -> Unit)? = null
+        /** Fired when the user taps "Stop & save" in the notification. */
+        var onStopRequested: (() -> Unit)? = null
 
         fun playbackFile(c: Context) = File(c.cacheDir, "playback.pcm")
         fun micFile(c: Context) = File(c.cacheDir, "mic.pcm")
@@ -63,6 +70,12 @@ class AudioCaptureService : Service() {
         when (intent?.action) {
             ACTION_START -> start(intent)
             ACTION_STOP -> stop()
+            ACTION_REQUEST_STOP -> {
+                if (running) {
+                    val cb = onStopRequested
+                    if (cb != null) main.post { cb() } else stop()
+                }
+            }
         }
         return START_NOT_STICKY
     }
@@ -81,14 +94,30 @@ class AudioCaptureService : Service() {
         nm.createNotificationChannel(
             NotificationChannel("cap", "Recording", NotificationManager.IMPORTANCE_LOW)
         )
+
+        val openApp = PendingIntent.getActivity(
+            this, 0,
+            Intent(this, MainActivity::class.java).addFlags(
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+            ),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val stopPi = PendingIntent.getService(
+            this, 1,
+            Intent(this, AudioCaptureService::class.java).setAction(ACTION_REQUEST_STOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
         val notif = NotificationCompat.Builder(this, "cap")
             .setSmallIcon(android.R.drawable.ic_menu_camera)
             .setContentTitle("LayerKeys Capture")
-            .setContentText("Recording internal audio")
+            .setContentText("Recording video + internal audio - tap to open")
+            .setContentIntent(openApp)
+            .addAction(android.R.drawable.ic_media_pause, "Stop & save", stopPi)
             .setOngoing(true)
             .build()
         try {
-            var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
             if (withMic) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             startForeground(1, notif, type)
 

@@ -71,6 +71,14 @@
             android:text="Also save raw mic WAV (uncompressed)  "
             android:textColor="#FFFFFF" />
 
+        <androidx.appcompat.widget.SwitchCompat
+            android:id="@+id/swMic"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="Mix mic into video  "
+            android:textColor="#FFFFFF" />
+
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -78,18 +86,20 @@
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
-            <androidx.appcompat.widget.SwitchCompat
-                android:id="@+id/swMic"
+            <Button
+                android:id="@+id/btnTorch"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
+                android:layout_marginEnd="4dp"
                 android:layout_weight="1"
-                android:text="Mix mic into video  "
-                android:textColor="#FFFFFF" />
+                android:text="Torch OFF" />
 
             <Button
                 android:id="@+id/btnFlip"
-                android:layout_width="wrap_content"
+                android:layout_width="0dp"
                 android:layout_height="wrap_content"
+                android:layout_marginStart="4dp"
+                android:layout_weight="1"
                 android:text="Flip camera" />
         </LinearLayout>
 
