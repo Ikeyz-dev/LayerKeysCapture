@@ -47,7 +47,7 @@ import java.io.File
 private class CameraOwner : LifecycleOwner {
     private val registry = LifecycleRegistry(this)
 
-    override fun getLifecycle(): Lifecycle = registry
+    override val lifecycle: Lifecycle get() = registry
 
     fun start() {
         if (registry.currentState != Lifecycle.State.STARTED) {
